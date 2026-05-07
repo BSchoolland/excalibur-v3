@@ -6,7 +6,7 @@ let mainWindow;
 let stateFileWatcher = null;
 
 function createWindow() {
-  mainWindow = new BrowserWindow({
+  const winOpts = {
     width: 400,
     height: 140,
     frame: false,
@@ -21,7 +21,14 @@ function createWindow() {
       nodeIntegration: true,
       contextIsolation: false
     }
-  });
+  };
+  
+  // Set as notification window on Linux to exclude from Alt+Tab
+  if (process.platform === 'linux') {
+    winOpts.type = 'notification';
+  }
+  
+  mainWindow = new BrowserWindow(winOpts);
 
   // Position window at bottom-right
   const { screen } = require('electron');
@@ -30,13 +37,13 @@ function createWindow() {
   
   mainWindow.setPosition(width - 420, height - 160);
 
-  // Make window visible on all workspaces and full screen
-  mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  // Don't force visibility on all workspaces to avoid Alt+Tab appearance
+  mainWindow.setVisibleOnAllWorkspaces(false);
 
   mainWindow.loadFile('renderer/index.html');
 
-  // Enable click-through when not actively updating
-  mainWindow.setIgnoreMouseEvents(false);
+  // Start with mouse events ignored since overlay starts hidden
+  mainWindow.setIgnoreMouseEvents(true);
 
   // Hide from dock on macOS
   if (process.platform === 'darwin') {
@@ -56,6 +63,11 @@ function adjustWindowForInputMode(isInputMode) {
     mainWindow.setSize(400, 180);
     mainWindow.setPosition(width - 420, height - 200);
     
+    // Allow focus when user needs to type (but only if currently not focusable)
+    if (!mainWindow.isFocusable()) {
+      mainWindow.setFocusable(true);
+    }
+    
     // Force window to front and focus when entering input mode
     mainWindow.show();
     mainWindow.focus();
@@ -69,32 +81,49 @@ function adjustWindowForInputMode(isInputMode) {
     // Normal size
     mainWindow.setSize(400, 140);
     mainWindow.setPosition(width - 420, height - 160);
+    
+    // Prevent focus to avoid appearing in Alt+Tab when idle (but only if currently focusable)
+    if (mainWindow.isFocusable()) {
+      mainWindow.setFocusable(false);
+    }
   }
 }
 
 function startStateFileWatcher() {
   const stateFilePath = path.join(__dirname, 'overlay_state.json');
   
-  // Watch for changes to the state file
-  try {
-    stateFileWatcher = fs.watchFile(stateFilePath, { interval: 100 }, () => {
-      try {
-        if (fs.existsSync(stateFilePath)) {
-          const stateData = fs.readFileSync(stateFilePath, 'utf8');
-          const state = JSON.parse(stateData);
-          
-          // Adjust window size based on input mode
-          adjustWindowForInputMode(state.isWaitingForInput);
-          
-          // Send update to renderer
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('status-update', state);
+      // Watch for changes to the state file
+    try {
+      stateFileWatcher = fs.watchFile(stateFilePath, { interval: 100 }, () => {
+        try {
+          if (fs.existsSync(stateFilePath)) {
+            const stateData = fs.readFileSync(stateFilePath, 'utf8');
+            const state = JSON.parse(stateData);
+            
+            // Adjust window size based on input mode
+            adjustWindowForInputMode(state.isWaitingForInput);
+            
+            // Control mouse event passthrough based on visibility
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              const shouldIgnoreMouse = !state.isVisible;
+              mainWindow.setIgnoreMouseEvents(shouldIgnoreMouse);
+              
+              // Send update to renderer
+              try {
+                mainWindow.webContents.send('status-update', state);
+              } catch (ipcError) {
+                if (ipcError.code === 'EPIPE' || ipcError.message.includes('write EPIPE')) {
+                  console.log('IPC pipe closed, renderer may be restarting');
+                } else {
+                  console.error('Error sending IPC update:', ipcError);
+                }
+              }
+            }
           }
+        } catch (error) {
+          console.error('Error reading state file:', error);
         }
-      } catch (error) {
-        console.error('Error reading state file:', error);
-      }
-    });
+      });
     
     console.log('Watching for Python state updates...');
     
@@ -108,6 +137,11 @@ function startStateFileWatcher() {
         setTimeout(() => {
           if (mainWindow && !mainWindow.isDestroyed()) {
             adjustWindowForInputMode(state.isWaitingForInput);
+            
+            // Control mouse event passthrough based on initial visibility
+            const shouldIgnoreMouse = !state.isVisible;
+            mainWindow.setIgnoreMouseEvents(shouldIgnoreMouse);
+            
             mainWindow.webContents.send('status-update', state);
           }
         }, 1000);

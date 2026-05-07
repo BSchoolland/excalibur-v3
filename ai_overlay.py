@@ -72,7 +72,7 @@ class AIOverlay:
             "currentStep": 0,
             "totalSteps": 3,
             "isComplete": False,
-            "isActive": True,
+            "isActive": False,
             "isVisible": False,
             "isWaitingForInput": False,
             "inputPrompt": ""
@@ -379,7 +379,14 @@ class AIOverlay:
         """Internal method to send updates to the Electron app"""
         if not self.is_running:
             return
-            
+        
+        # Debounce rapid updates to prevent file write conflicts
+        if hasattr(self, '_last_update_time'):
+            time_since_last = time.time() - self._last_update_time
+            if time_since_last < 0.05:  # 50ms debounce
+                return
+        
+        self._last_update_time = time.time()
         self._write_state_file()
     
     def _write_state_file(self) -> None:

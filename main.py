@@ -62,6 +62,8 @@ if __name__ == "__main__":
     overlay.set_close_handler(handle_close)
 
     overlay.start()
+    # Ensure overlay starts hidden
+    overlay.hide()
     task_input = TaskInput(overlay)
     asyncio.run(mainloop(overlay, task_input))
     overlay.stop()
